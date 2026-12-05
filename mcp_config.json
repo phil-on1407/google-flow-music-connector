@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "flowmusic-audio": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/mcp-server/index.js"],
+      "env": {
+        "FLOWMUSIC_PROFILE_DIR": "${PLUGIN_DATA}/browser-profile",
+        "FLOWMUSIC_URL": "https://www.flowmusic.app/session?t=true",
+        "FLOWMUSIC_HEADLESS": "false",
+        "FLOWMUSIC_TIMEOUT_MS": "240000"
+      }
+    }
+  }
+}

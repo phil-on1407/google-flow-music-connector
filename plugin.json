@@ -1,0 +1,27 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "flowmusic-game-audio",
+  "displayName": "Flow Music Game Audio",
+  "version": "1.0.0",
+  "description": "Generate context-aware game soundtracks, looping BGM, ambience, and stingers with Google Flow Music, tailored to your workspace's game engine, genre, and scenes.",
+  "logo": "assets/logo.png",
+  "author": {
+    "name": "phil.on",
+    "url": "https://github.com/phil-on1407"
+  },
+  "homepage": "https://github.com/phil-on1407/google-flow-music-connector",
+  "repository": "https://github.com/phil-on1407/google-flow-music-connector",
+  "keywords": [
+    "game-audio",
+    "bgm",
+    "soundtrack",
+    "music",
+    "flow-music",
+    "gamedev"
+  ],
+  "suggestedPrompts": [
+    "Inspect my game project and generate a looping main menu theme",
+    "Compose an intense boss battle BGM matching my game's genre and art style",
+    "Create a cohesive game soundtrack pack and integrate it into my audio manager"
+  ]
+}

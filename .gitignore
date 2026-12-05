@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+mcp-server/node_modules/
+
+# Logs & debug artifacts
+logs/
+*.log
+npm-debug.log*
+mcp-server/logs/
+mcp-server/debug-artifacts/
+
+# Local Playwright browser profiles & session data
+.browser-profile/
+browser-profile/
+.playwright-profile/
+mcp-server/.browser-profile/
+mcp-server/browser-profile/
+user-data/
+
+# Temporary files & downloads
+*.tmp
+*.part
+.cache/
+
+# Environment & OS files
+.env
+.env.local
+.DS_Store
+Thumbs.db

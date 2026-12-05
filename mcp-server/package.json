@@ -1,0 +1,33 @@
+{
+  "name": "flowmusic-game-audio-mcp-server",
+  "version": "1.0.0",
+  "description": "Local stdio MCP server automating Google Flow Music for context-aware game audio generation",
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "setup": "npx playwright install chromium",
+    "check": "node --check index.js && node --check flowmusic-client.js"
+  },
+  "keywords": [
+    "antigravity",
+    "mcp",
+    "flow-music",
+    "game-audio",
+    "playwright"
+  ],
+  "author": "phil.on <phil.on1407@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/phil-on1407/google-flow-music-connector.git"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "playwright": "^1.65.2",
+    "zod": "^4.6.7"
+  }
+}
