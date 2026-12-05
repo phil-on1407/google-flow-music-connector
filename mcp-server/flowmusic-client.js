@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -292,6 +293,10 @@ export class FlowMusicClient {
     this._lockChain = Promise.resolve();
     /** @type {import('playwright').BrowserContext | null} */
     this._activeContext = null;
+    /** @type {import('playwright').BrowserContext | null} */
+    this._loginContext = null;
+    /** @type {'chrome' | 'chromium' | null} */
+    this._resolvedChannel = null;
   }
 
   /**
@@ -316,30 +321,83 @@ export class FlowMusicClient {
   }
 
   /**
-   * Launch a persistent Chromium context backed by `this.profileDir`.
+   * Bring a visible browser window to the foreground (especially helpful on macOS
+   * when the MCP server runs as a background child process).
+   * @param {import('playwright').Page} page
+   */
+  async _bringToFront(page) {
+    await page.bringToFront().catch(() => {});
+    if (process.platform === 'darwin') {
+      const appName =
+        this._resolvedChannel === 'chrome' ? 'Google Chrome' : 'Google Chrome for Testing';
+      execFile('osascript', ['-e', `tell application "${appName}" to activate`], () => {});
+    }
+  }
+
+  /**
+   * Launch a persistent Chromium/Chrome context backed by `this.profileDir`.
+   * Prefers installed Google Chrome (`channel: 'chrome'`) for reliable Google Sign-In
+   * and consistent cookie storage across login and generation, falling back to
+   * Playwright's bundled Chromium if Chrome is unavailable.
    * @param {boolean} headless
    */
   async _launchContext(headless) {
-    await fs.mkdir(this.profileDir, { recursive: true });
-    try {
-      const context = await chromium.launchPersistentContext(this.profileDir, {
-        headless,
-        acceptDownloads: true,
-        viewport: { width: 1366, height: 900 },
-      });
-      this._activeContext = context;
-      return context;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/executable doesn't exist|browserType\.launch/i.test(msg)) {
-        throw new FlowMusicError(
-          'BROWSER_MISSING',
-          'Playwright Chromium binary is not installed. Run `npx playwright install chromium` inside the plugin mcp-server directory.',
-          { originalError: msg }
-        );
-      }
-      throw err;
+    // Release any lingering interactive login window cleanly so profile locks never collide
+    if (this._loginContext) {
+      await this._closeContext(this._loginContext);
     }
+
+    await fs.mkdir(this.profileDir, { recursive: true });
+    const configuredChannel = (process.env.FLOWMUSIC_BROWSER_CHANNEL || 'auto').trim().toLowerCase();
+    const baseOptions = {
+      headless,
+      acceptDownloads: true,
+      viewport: { width: 1366, height: 900 },
+    };
+
+    const tryChannels =
+      configuredChannel === 'chromium'
+        ? ['chromium']
+        : configuredChannel === 'chrome'
+          ? ['chrome']
+          : this._resolvedChannel
+            ? [this._resolvedChannel]
+            : ['chrome', 'chromium'];
+
+    let lastErr = null;
+    for (const candidate of tryChannels) {
+      try {
+        const launchOpts =
+          candidate === 'chrome' ? { ...baseOptions, channel: 'chrome' } : baseOptions;
+        const context = await chromium.launchPersistentContext(this.profileDir, launchOpts);
+        this._resolvedChannel = candidate;
+        this._activeContext = context;
+        context.on('close', () => {
+          if (this._activeContext === context) this._activeContext = null;
+          if (this._loginContext === context) this._loginContext = null;
+        });
+        return context;
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (candidate === 'chrome' && tryChannels.includes('chromium')) {
+          logStderr('debug', 'System Chrome unavailable; falling back to Playwright Chromium', {
+            reason: msg,
+          });
+          continue;
+        }
+      }
+    }
+
+    const msg = lastErr instanceof Error ? lastErr.message : String(lastErr);
+    if (/executable doesn't exist|browserType\.launch|channel/i.test(msg)) {
+      throw new FlowMusicError(
+        'BROWSER_MISSING',
+        'Playwright Chromium binary is not installed. Run `npx playwright install chromium` inside the plugin mcp-server directory.',
+        { originalError: msg }
+      );
+    }
+    throw lastErr;
   }
 
   async _closeContext(context) {
@@ -354,10 +412,14 @@ export class FlowMusicClient {
       if (this._activeContext === context) {
         this._activeContext = null;
       }
+      if (this._loginContext === context) {
+        this._loginContext = null;
+      }
     }
   }
 
   async close() {
+    await this._closeContext(this._loginContext);
     await this._closeContext(this._activeContext);
   }
 
@@ -676,11 +738,34 @@ export class FlowMusicClient {
 
   /**
    * Check whether the saved persistent browser session is authenticated on Flow Music.
+   * If an interactive login window is currently open, inspects its live page without closing it
+   * unless authentication has already succeeded.
    * @param {{ headless?: boolean }} [options]
    */
   async checkSession(options = {}) {
     const headless = options.headless ?? true;
     return this._withLock(async () => {
+      if (this._loginContext) {
+        const pages = this._loginContext.pages();
+        const livePage = pages[0];
+        if (livePage && !livePage.isClosed()) {
+          const inspection = await this._inspectPageState(livePage);
+          const authenticated = inspection.state === 'ready';
+          if (authenticated) {
+            await this._closeContext(this._loginContext);
+          }
+          return {
+            authenticated,
+            state: inspection.state,
+            windowOpen: !authenticated,
+            url: inspection.url,
+            reason: inspection.reason,
+            profileDir: this.profileDir,
+          };
+        }
+        await this._closeContext(this._loginContext);
+      }
+
       const context = await this._launchContext(headless);
       try {
         const page = context.pages()[0] || (await context.newPage());
@@ -690,6 +775,7 @@ export class FlowMusicClient {
         return {
           authenticated: inspection.state === 'ready',
           state: inspection.state,
+          windowOpen: false,
           url: inspection.url,
           reason: inspection.reason,
           profileDir: this.profileDir,
@@ -701,42 +787,89 @@ export class FlowMusicClient {
   }
 
   /**
-   * Open a visible Chromium window so the user can interactively sign in to Google Flow Music.
+   * Open a visible Chrome/Chromium window so the user can interactively sign in to Google Flow Music.
+   * By default (`waitForLogin: false`), brings the browser window to the foreground, leaves it open
+   * for the user to sign in, and returns immediately instead of blocking the chat turn.
    * Persists cookies and session state in `this.profileDir` for subsequent generations.
    * @param {{ waitForLogin?: boolean, timeoutMs?: number }} [options]
    */
   async openLoginSession(options = {}) {
-    const waitForLogin = options.waitForLogin ?? true;
+    const waitForLogin = options.waitForLogin ?? false;
     const timeoutMs = options.timeoutMs ?? 180_000;
 
     return this._withLock(async () => {
-      const context = await this._launchContext(false);
+      // Reuse existing open login window if the user hasn't closed it yet
+      let context = this._loginContext;
+      let page = null;
+      if (context) {
+        const pages = context.pages().filter((p) => !p.isClosed());
+        if (pages.length > 0) {
+          page = pages[0];
+        } else {
+          await this._closeContext(context);
+          context = null;
+        }
+      }
+
+      let keepOpen = false;
       try {
-        const page = context.pages()[0] || (await context.newPage());
-        await page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+        if (!context) {
+          context = await this._launchContext(false);
+          page = context.pages()[0] || (await context.newPage());
+          await page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+        }
+
+        await this._bringToFront(page);
+        await page.waitForTimeout(2_000);
+
+        const initialInspection = await this._inspectPageState(page);
+        if (initialInspection.state === 'ready') {
+          return {
+            authenticated: true,
+            state: 'ready',
+            windowOpen: false,
+            browserChannel: this._resolvedChannel,
+            url: initialInspection.url,
+            profileDir: this.profileDir,
+            message: 'Already signed into Google Flow Music. Session is ready.',
+          };
+        }
 
         if (!waitForLogin) {
-          await page.waitForTimeout(2_000);
-          const inspection = await this._inspectPageState(page);
+          this._loginContext = context;
+          keepOpen = true;
           return {
-            authenticated: inspection.state === 'ready',
-            state: inspection.state,
-            url: inspection.url,
+            authenticated: false,
+            state: 'login_window_open',
+            windowOpen: true,
+            browserChannel: this._resolvedChannel,
+            url: initialInspection.url,
             profileDir: this.profileDir,
             message:
-              inspection.state === 'ready'
-                ? 'Already signed into Google Flow Music.'
-                : 'Opened Flow Music browser window. Complete sign-in and re-run check_flowmusic_session.',
+              'Opened Google Flow Music in a visible browser window and left it open. Complete Google sign-in in that window, then reply when done to continue.',
           };
         }
 
         const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
+          if (page.isClosed()) {
+            return {
+              authenticated: false,
+              state: 'window_closed',
+              windowOpen: false,
+              browserChannel: this._resolvedChannel,
+              url: this.url,
+              profileDir: this.profileDir,
+              message: 'The Flow Music login window was closed before sign-in completed.',
+            };
+          }
           const inspection = await this._inspectPageState(page);
           if (inspection.state === 'ready') {
             return {
               authenticated: true,
               state: 'ready',
+              windowOpen: false,
+              browserChannel: this._resolvedChannel,
               url: inspection.url,
               profileDir: this.profileDir,
               message: 'Successfully signed into Google Flow Music. Session saved to persistent profile.',
@@ -745,15 +878,22 @@ export class FlowMusicClient {
           await page.waitForTimeout(2_000);
         }
 
+        // Leave the window open on timeout so the user is not interrupted mid-login
+        this._loginContext = context;
+        keepOpen = true;
         return {
           authenticated: false,
-          state: 'login_timeout',
+          state: 'login_window_open',
+          windowOpen: true,
+          browserChannel: this._resolvedChannel,
           url: page.url(),
           profileDir: this.profileDir,
-          message: `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for Google Flow Music sign-in.`,
+          message: `Still waiting for sign-in after ${Math.round(timeoutMs / 1000)}s. The browser window has been left open—finish signing in and let the assistant know when ready.`,
         };
       } finally {
-        await this._closeContext(context);
+        if (!keepOpen) {
+          await this._closeContext(context);
+        }
       }
     });
   }

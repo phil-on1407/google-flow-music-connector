@@ -46,9 +46,9 @@ Before crafting any prompt or calling an MCP tool, inspect the active workspace 
 ### 2.1 Verify Flow Music Session (when uncertain)
 - If this is the first audio generation in the conversation, optionally call `check_flowmusic_session` first.
 - If `check_flowmusic_session` or `generate_game_audio` returns `AUTH_REQUIRED` or `VERIFICATION_REQUIRED`:
-  1. Call `open_flowmusic_login` so a visible browser window opens at Google Flow Music (`https://www.flowmusic.app/session?t=true`).
-  2. Tell the user clearly to complete Google sign-in (or verification) in the opened browser window and let you know when done.
-  3. Resume `generate_game_audio` once authenticated.
+  1. Call `open_flowmusic_login` with default `waitForLogin: false` — this pops a visible Chrome/Chromium window at Google Flow Music (`https://www.flowmusic.app/session?t=true`) to the foreground, leaves it open, and returns immediately (do **not** block for minutes with `waitForLogin: true`).
+  2. End your turn and tell the user clearly to complete Google sign-in (or verification) in the opened browser window and reply once signed in.
+  3. On the user's reply, resume `generate_game_audio` (which automatically reuses/persists the signed-in profile).
 
 ### 2.2 Craft a High-Signal English Music Prompt
 Always write the Flow Music prompt in **English**, even if the user spoke another language. Structure every prompt with four layers:

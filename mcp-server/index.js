@@ -268,19 +268,21 @@ server.registerTool(
   {
     title: 'Open Flow Music Sign-In Window',
     description:
-      'Opens a visible Chromium window at Google Flow Music using the plugin persistent profile so the user can sign into their Google account once and save the session.',
+      'Opens a visible Chrome/Chromium window at Google Flow Music, brings it to the foreground, and leaves it open so the user can interactively sign into their Google account. Returns immediately by default (waitForLogin=false) so you can tell the user to sign in without blocking the conversation.',
     inputSchema: {
       waitForLogin: z
         .boolean()
-        .default(true)
-        .describe('Wait for the user to complete Google sign-in until the prompt composer becomes visible.'),
+        .default(false)
+        .describe(
+          'If false (default), leaves the login browser window open and returns immediately so the user can sign in and reply when ready. Set true only if you explicitly want to block and wait for sign-in.'
+        ),
       timeoutMs: z
         .number()
         .int()
         .min(15_000)
         .max(600_000)
         .default(180_000)
-        .describe('Maximum time in milliseconds to wait for sign-in completion (default: 180000).'),
+        .describe('Maximum time in milliseconds to wait when waitForLogin=true (default: 180000).'),
     },
     annotations: {
       readOnlyHint: false,
