@@ -95,18 +95,15 @@ Add an entry to `.agents/plugins.json` inside your game repository:
 }
 ```
 
-### 3. Connect Your Google Flow Music Session
+### 3. One-Time Google Flow Music Sign-In (Headless Afterwards)
 
-Choose either **Option A (Recommended — reuse your already logged-in default Google Chrome)** or **Option B (Isolated persistent profile)**:
+By default, the plugin uses an **isolated persistent Chrome profile** (`${PLUGIN_DATA}/browser-profile`) with `FLOWMUSIC_HEADLESS=true`:
 
-**Option A — Connect to Your Default Google Chrome (No Re-Login)**
-1. In your regular Google Chrome (Chrome 144+), open `chrome://inspect/#remote-debugging`.
-2. Check **"Allow remote debugging for this browser instance"**.
-3. Ask Antigravity: *"Connect to my Google Flow Music"* (triggers `open_flowmusic_login`).
-4. Click **Allow** on Chrome's native permission dialog — the MCP server reuses your existing Google login directly and never closes your Chrome browser.
+1. Ask Antigravity: *"Sign me into Google Flow Music"* (runs `open_flowmusic_login`).
+2. Complete Google sign-in **once** in the visible Chrome window that opens.
+3. From then on, every audio generation runs **100% silently in the background (headless)** — no browser window pops up while saving files directly into your game folder.
 
-**Option B — Isolated Persistent Profile**
-If you prefer not to enable remote debugging on your daily Chrome, ask Antigravity to run `open_flowmusic_login` with `mode: "isolated"`. Sign into Google once in the dedicated window; cookies persist in `${PLUGIN_DATA}/browser-profile`.
+*(Optional: if you prefer attaching to your running default Chrome instead of a persistent profile, set `FLOWMUSIC_CONNECTION_MODE=cdp` in `mcp_config.json` and enable `chrome://inspect/#remote-debugging` in Chrome.)*
 
 ---
 
@@ -138,7 +135,7 @@ The local MCP server (`flowmusic-audio`) exposes four tools:
 | :--- | :--- | :--- |
 | `FLOWMUSIC_PROFILE_DIR` | `${PLUGIN_DATA}/browser-profile` | Persistent Chromium profile directory storing your Flow Music login session. Falls back to `mcp-server/.browser-profile` when run standalone. |
 | `FLOWMUSIC_URL` | `https://www.flowmusic.app/session?t=true` | Target Google Flow Music session URL. |
-| `FLOWMUSIC_HEADLESS` | `false` | Run Chromium headless (`true`) or visible (`false`). Keeping `false` initially makes login/verification transparent; switch to `true` after signing in if preferred. |
+| `FLOWMUSIC_HEADLESS` | `true` | Run Chrome silently in the background (`true`, default) or visible (`false`). After one-time sign-in via `open_flowmusic_login`, generations stay invisible. |
 | `FLOWMUSIC_TIMEOUT_MS` | `240000` | Maximum wait time (in ms) for music generation and download (default: 4 minutes). |
 | `FLOWMUSIC_DEBUG` | `0` | Set to `1` to enable verbose stderr logs and save diagnostic screenshots on failure under `logs/`. |
 

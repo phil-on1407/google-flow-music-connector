@@ -303,7 +303,7 @@ export class FlowMusicClient {
     this.connectionMode = (
       options.connectionMode ||
       process.env.FLOWMUSIC_CONNECTION_MODE ||
-      'auto'
+      'isolated'
     )
       .trim()
       .toLowerCase();
@@ -314,7 +314,7 @@ export class FlowMusicClient {
     ).trim();
     this.defaultHeadless = parseBoolean(
       options.headless ?? process.env.FLOWMUSIC_HEADLESS,
-      false
+      true
     );
     const parsedTimeout = Number(options.timeoutMs ?? process.env.FLOWMUSIC_TIMEOUT_MS);
     this.defaultTimeoutMs =
@@ -947,7 +947,7 @@ export class FlowMusicClient {
    * @param {{ mode?: 'default_chrome'|'isolated'|'auto', waitForLogin?: boolean, timeoutMs?: number }} [options]
    */
   async openLoginSession(options = {}) {
-    const mode = (options.mode || 'default_chrome').toLowerCase();
+    const mode = (options.mode || 'isolated').toLowerCase();
     const waitForLogin = options.waitForLogin ?? false;
     const timeoutMs = options.timeoutMs ?? 180_000;
 

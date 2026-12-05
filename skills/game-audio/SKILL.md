@@ -44,14 +44,11 @@ Before crafting any prompt or calling an MCP tool, inspect the active workspace 
 ## Phase 2: Session Readiness & Prompt Engineering
 
 ### 2.1 Verify Flow Music Session (when uncertain)
-- If this is the first audio generation in the conversation, optionally call `check_flowmusic_session` first.
-- If `check_flowmusic_session` or `generate_game_audio` returns `AUTH_REQUIRED`, `REMOTE_DEBUGGING_REQUIRED`, or `VERIFICATION_REQUIRED`:
-  1. Call `open_flowmusic_login` (default `mode: "default_chrome"`).
-     - If the user has enabled Chrome remote debugging (`chrome://inspect/#remote-debugging`), this attaches straight to their **already logged-in default Google Chrome** (triggering Chrome's native **Allow** dialog) — no Google re-login needed.
-     - If it returns `state: "remote_debugging_required"`, end your turn and show the user the 2 quick choices:
-       - **Recommended (reuse your existing logged-in Chrome)**: Open `chrome://inspect/#remote-debugging` in Chrome, check **"Allow remote debugging for this browser instance"**, then reply to connect and click **Allow**.
-       - **Alternative (separate isolated profile)**: Reply that you prefer an isolated browser window, and call `open_flowmusic_login({ mode: "isolated", waitForLogin: false })`.
-  2. Never block for minutes with `waitForLogin: true`; always hand back to the user while they approve/sign in, then resume `generate_game_audio` on their reply.
+- By default, `check_flowmusic_session` and `generate_game_audio` run **silently in headless background mode** using the plugin's persistent profile (`${PLUGIN_DATA}/browser-profile`), so no browser window interrupts the user once signed in.
+- If `check_flowmusic_session` or `generate_game_audio` returns `AUTH_REQUIRED` or `VERIFICATION_REQUIRED`:
+  1. Call `open_flowmusic_login` (default `mode: "isolated"`, `waitForLogin: false`) — this opens a visible Chrome window once, brings it to the front, leaves it open, and returns immediately.
+  2. End your turn and ask the user to complete their one-time Google sign-in in that window, then reply when ready (afterwards, all future generations run 100% silently in headless mode).
+  3. On the user's reply, resume `generate_game_audio` (which automatically closes the login window, persists the session, and generates audio in the background).
 
 ### 2.2 Craft a High-Signal English Music Prompt
 Always write the Flow Music prompt in **English**, even if the user spoke another language. Structure every prompt with four layers:

@@ -270,21 +270,21 @@ server.registerTool(
 server.registerTool(
   'open_flowmusic_login',
   {
-    title: 'Connect Default Chrome or Open Flow Music Sign-In',
+    title: 'Open One-Time Flow Music Sign-In',
     description:
-      'Connects to your already-running default Google Chrome (mode="default_chrome", default) to reuse your existing Google login via Chrome\'s native "Allow remote debugging" prompt, OR opens a dedicated persistent Chrome window (mode="isolated") for one-time sign-in.',
+      'Opens a visible Chrome window backed by the plugin persistent profile (mode="isolated", default) for a one-time Google sign-in so all subsequent audio generations run silently in headless background mode. Optionally supports mode="default_chrome" to attach via CDP.',
     inputSchema: {
       mode: z
-        .enum(['default_chrome', 'isolated', 'auto'])
-        .default('default_chrome')
+        .enum(['isolated', 'default_chrome', 'auto'])
+        .default('isolated')
         .describe(
-          '"default_chrome" (default): attach to your regular logged-in Google Chrome (requires enabling chrome://inspect/#remote-debugging once). "isolated": launch a separate persistent Chrome profile window.'
+          '"isolated" (default): open the plugin persistent Chrome profile once so future runs stay 100% headless in the background. "default_chrome": attach to your running default Chrome via CDP.'
         ),
       waitForLogin: z
         .boolean()
         .default(false)
         .describe(
-          'Used in isolated mode: if false (default), leaves the login window open and returns immediately so the user can sign in and reply when ready.'
+          'If false (default), leaves the login window open and returns immediately so the user can sign in and reply when ready.'
         ),
       timeoutMs: z
         .number()

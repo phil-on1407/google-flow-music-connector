@@ -4,11 +4,10 @@
       "command": "node",
       "args": ["${PLUGIN_ROOT}/mcp-server/index.js"],
       "env": {
-        "FLOWMUSIC_CONNECTION_MODE": "auto",
-        "FLOWMUSIC_CDP_ENDPOINT": "chrome",
+        "FLOWMUSIC_CONNECTION_MODE": "isolated",
         "FLOWMUSIC_PROFILE_DIR": "${PLUGIN_DATA}/browser-profile",
         "FLOWMUSIC_URL": "https://www.flowmusic.app/session?t=true",
-        "FLOWMUSIC_HEADLESS": "false",
+        "FLOWMUSIC_HEADLESS": "true",
         "FLOWMUSIC_TIMEOUT_MS": "240000"
       }
     }
