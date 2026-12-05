@@ -233,12 +233,16 @@ server.registerTool(
   {
     title: 'Check Flow Music Authentication Session',
     description:
-      'Checks whether the persistent Chromium browser profile is signed into Google Flow Music and ready to generate game audio without starting a generation.',
+      'Checks whether Google Flow Music is authenticated and ready—trying your running default Google Chrome (via CDP remote debugging) first in auto mode, or falling back to the isolated persistent profile.',
     inputSchema: {
       headless: z
         .boolean()
         .default(true)
-        .describe('Run the session check headlessly (default: true).'),
+        .describe('Run isolated-profile checks headlessly (default: true). Ignored when attached to default Chrome via CDP.'),
+      mode: z
+        .enum(['auto', 'default_chrome', 'isolated'])
+        .optional()
+        .describe('Connection mode override: "auto" (default Chrome CDP if enabled, else isolated), "default_chrome", or "isolated".'),
     },
     annotations: {
       readOnlyHint: true,
@@ -247,12 +251,12 @@ server.registerTool(
       openWorldHint: true,
     },
   },
-  async ({ headless }) => {
+  async ({ headless, mode }) => {
     try {
-      const status = await client.checkSession({ headless });
+      const status = await client.checkSession({ headless, mode });
       const summary = status.authenticated
-        ? 'Google Flow Music session is authenticated and ready.'
-        : `Google Flow Music session is not ready (${status.state}): ${status.reason}`;
+        ? `Google Flow Music session is authenticated and ready (${status.connectionMode}).`
+        : `Google Flow Music session is not ready (${status.connectionMode} / ${status.state}): ${status.reason}`;
       return okResult(summary, status);
     } catch (err) {
       logStderr('error', 'check_flowmusic_session failed', {
@@ -266,15 +270,21 @@ server.registerTool(
 server.registerTool(
   'open_flowmusic_login',
   {
-    title: 'Open Flow Music Sign-In Window',
+    title: 'Connect Default Chrome or Open Flow Music Sign-In',
     description:
-      'Opens a visible Chrome/Chromium window at Google Flow Music, brings it to the foreground, and leaves it open so the user can interactively sign into their Google account. Returns immediately by default (waitForLogin=false) so you can tell the user to sign in without blocking the conversation.',
+      'Connects to your already-running default Google Chrome (mode="default_chrome", default) to reuse your existing Google login via Chrome\'s native "Allow remote debugging" prompt, OR opens a dedicated persistent Chrome window (mode="isolated") for one-time sign-in.',
     inputSchema: {
+      mode: z
+        .enum(['default_chrome', 'isolated', 'auto'])
+        .default('default_chrome')
+        .describe(
+          '"default_chrome" (default): attach to your regular logged-in Google Chrome (requires enabling chrome://inspect/#remote-debugging once). "isolated": launch a separate persistent Chrome profile window.'
+        ),
       waitForLogin: z
         .boolean()
         .default(false)
         .describe(
-          'If false (default), leaves the login browser window open and returns immediately so the user can sign in and reply when ready. Set true only if you explicitly want to block and wait for sign-in.'
+          'Used in isolated mode: if false (default), leaves the login window open and returns immediately so the user can sign in and reply when ready.'
         ),
       timeoutMs: z
         .number()
@@ -291,9 +301,9 @@ server.registerTool(
       openWorldHint: true,
     },
   },
-  async ({ waitForLogin, timeoutMs }) => {
+  async ({ mode, waitForLogin, timeoutMs }) => {
     try {
-      const result = await client.openLoginSession({ waitForLogin, timeoutMs });
+      const result = await client.openLoginSession({ mode, waitForLogin, timeoutMs });
       return okResult(result.message, result);
     } catch (err) {
       logStderr('error', 'open_flowmusic_login failed', {

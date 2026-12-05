@@ -279,6 +279,18 @@ export class FlowMusicClient {
   constructor(options = {}) {
     this.url = options.url || process.env.FLOWMUSIC_URL || DEFAULT_FLOWMUSIC_URL;
     this.profileDir = resolveProfileDir(options.profileDir);
+    this.connectionMode = (
+      options.connectionMode ||
+      process.env.FLOWMUSIC_CONNECTION_MODE ||
+      'auto'
+    )
+      .trim()
+      .toLowerCase();
+    this.cdpEndpoint = (
+      options.cdpEndpoint ||
+      process.env.FLOWMUSIC_CDP_ENDPOINT ||
+      'chrome'
+    ).trim();
     this.defaultHeadless = parseBoolean(
       options.headless ?? process.env.FLOWMUSIC_HEADLESS,
       false
@@ -295,6 +307,8 @@ export class FlowMusicClient {
     this._activeContext = null;
     /** @type {import('playwright').BrowserContext | null} */
     this._loginContext = null;
+    /** @type {import('playwright').Browser | null} */
+    this._cdpBrowser = null;
     /** @type {'chrome' | 'chromium' | null} */
     this._resolvedChannel = null;
   }
@@ -323,15 +337,117 @@ export class FlowMusicClient {
   /**
    * Bring a visible browser window to the foreground (especially helpful on macOS
    * when the MCP server runs as a background child process).
-   * @param {import('playwright').Page} page
+   * @param {import('playwright').Page | null} page
+   * @param {'chrome' | 'chromium'} [appOverride]
    */
-  async _bringToFront(page) {
-    await page.bringToFront().catch(() => {});
+  async _bringToFront(page, appOverride) {
+    if (page) {
+      await page.bringToFront().catch(() => {});
+    }
     if (process.platform === 'darwin') {
-      const appName =
-        this._resolvedChannel === 'chrome' ? 'Google Chrome' : 'Google Chrome for Testing';
+      const target = appOverride || this._resolvedChannel || 'chrome';
+      const appName = target === 'chrome' ? 'Google Chrome' : 'Google Chrome for Testing';
       execFile('osascript', ['-e', `tell application "${appName}" to activate`], () => {});
     }
+  }
+
+  /**
+   * Connect to the user's already-running default Chrome (or explicit CDP URL) via
+   * Playwright's native `connectOverCDP`. Keeps the CDP connection alive across calls so
+   * Chrome 144+ does not re-prompt "Allow remote debugging?" on every tool invocation.
+   * @param {{ timeoutMs?: number, activateChrome?: boolean }} [options]
+   */
+  async _connectCdp(options = {}) {
+    const timeoutMs = options.timeoutMs ?? 60_000;
+    if (this._cdpBrowser && this._cdpBrowser.isConnected()) {
+      const context = this._cdpBrowser.contexts()[0];
+      if (context) {
+        return { browser: this._cdpBrowser, context };
+      }
+    }
+
+    if (options.activateChrome && this.cdpEndpoint === 'chrome') {
+      await this._bringToFront(null, 'chrome');
+    }
+
+    const browser = await chromium.connectOverCDP(this.cdpEndpoint, { timeout: timeoutMs });
+    this._cdpBrowser = browser;
+    this._resolvedChannel = 'chrome';
+    browser.on('disconnected', () => {
+      if (this._cdpBrowser === browser) {
+        this._cdpBrowser = null;
+      }
+    });
+
+    const context = browser.contexts()[0];
+    if (!context) {
+      throw new FlowMusicError(
+        'CDP_NO_CONTEXT',
+        'Connected to browser over CDP, but no default browser context was available.'
+      );
+    }
+    return { browser, context };
+  }
+
+  /**
+   * Acquire a browser page using either the user's running default Chrome (CDP) or
+   * the isolated persistent profile, returning a safe `release()` function that never
+   * closes the user's default Chrome browser.
+   * @param {{ headless: boolean, preferMode?: string, cdpTimeoutMs?: number, activateChrome?: boolean }} opts
+   */
+  async _acquireSession(opts) {
+    const preferMode = (opts.preferMode || this.connectionMode || 'auto').toLowerCase();
+
+    if (preferMode === 'cdp' || preferMode === 'default_chrome' || preferMode === 'auto') {
+      try {
+        const { context } = await this._connectCdp({
+          timeoutMs: opts.cdpTimeoutMs ?? 60_000,
+          activateChrome: opts.activateChrome ?? false,
+        });
+
+        const existingFlowPage = context
+          .pages()
+          .find((p) => !p.isClosed() && /flowmusic\.app/i.test(p.url()));
+        const createdPage = !existingFlowPage;
+        const page = existingFlowPage || (await context.newPage());
+
+        return {
+          mode: 'cdp',
+          context,
+          page,
+          createdPage,
+          release: async ({ closeCreatedPage = false } = {}) => {
+            if (closeCreatedPage && createdPage && !page.isClosed()) {
+              await page.close().catch(() => {});
+            }
+          },
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (preferMode === 'cdp' || preferMode === 'default_chrome') {
+          throw new FlowMusicError(
+            'REMOTE_DEBUGGING_REQUIRED',
+            `Could not connect to your running default Chrome (${this.cdpEndpoint}). Open chrome://inspect/#remote-debugging in Google Chrome, check "Allow remote debugging for this browser instance", then retry (and click Allow in Chrome's popup).`,
+            { cdpEndpoint: this.cdpEndpoint, originalError: msg }
+          );
+        }
+        logStderr('debug', 'Default Chrome CDP unavailable; falling back to isolated profile', {
+          reason: msg.split('\n')[0],
+        });
+      }
+    }
+
+    const context = await this._launchContext(opts.headless);
+    const page = context.pages()[0] || (await context.newPage());
+    return {
+      mode: 'isolated',
+      context,
+      page,
+      createdPage: false,
+      release: async () => {
+        await this._closeContext(context);
+      },
+    };
   }
 
   /**
@@ -421,6 +537,11 @@ export class FlowMusicClient {
   async close() {
     await this._closeContext(this._loginContext);
     await this._closeContext(this._activeContext);
+    if (this._cdpBrowser) {
+      // For connectOverCDP, browser.close() disconnects the CDP WebSocket without closing Chrome
+      await this._cdpBrowser.close().catch(() => {});
+      this._cdpBrowser = null;
+    }
   }
 
   /**
@@ -737,15 +858,15 @@ export class FlowMusicClient {
   }
 
   /**
-   * Check whether the saved persistent browser session is authenticated on Flow Music.
-   * If an interactive login window is currently open, inspects its live page without closing it
-   * unless authentication has already succeeded.
-   * @param {{ headless?: boolean }} [options]
+   * Check whether Flow Music is authenticated (tries running default Chrome via CDP first
+   * in `auto` mode, falling back to the isolated persistent profile).
+   * @param {{ headless?: boolean, mode?: 'auto'|'default_chrome'|'cdp'|'isolated' }} [options]
    */
   async checkSession(options = {}) {
     const headless = options.headless ?? true;
+    const mode = options.mode || this.connectionMode;
     return this._withLock(async () => {
-      if (this._loginContext) {
+      if (this._loginContext && mode !== 'cdp' && mode !== 'default_chrome') {
         const pages = this._loginContext.pages();
         const livePage = pages[0];
         if (livePage && !livePage.isClosed()) {
@@ -756,6 +877,7 @@ export class FlowMusicClient {
           }
           return {
             authenticated,
+            connectionMode: 'isolated',
             state: inspection.state,
             windowOpen: !authenticated,
             url: inspection.url,
@@ -766,39 +888,99 @@ export class FlowMusicClient {
         await this._closeContext(this._loginContext);
       }
 
-      const context = await this._launchContext(headless);
+      const session = await this._acquireSession({
+        headless,
+        preferMode: mode,
+        cdpTimeoutMs: 30_000,
+        activateChrome: mode === 'cdp' || mode === 'default_chrome',
+      });
       try {
-        const page = context.pages()[0] || (await context.newPage());
-        await page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+        const { page } = session;
+        if (!/flowmusic\.app/i.test(page.url())) {
+          await page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+        }
         await page.waitForTimeout(3_000);
         const inspection = await this._inspectPageState(page);
         return {
           authenticated: inspection.state === 'ready',
+          connectionMode: session.mode,
           state: inspection.state,
           windowOpen: false,
           url: inspection.url,
           reason: inspection.reason,
           profileDir: this.profileDir,
+          cdpEndpoint: this.cdpEndpoint,
         };
       } finally {
-        await this._closeContext(context);
+        await session.release({ closeCreatedPage: true });
       }
     });
   }
 
   /**
-   * Open a visible Chrome/Chromium window so the user can interactively sign in to Google Flow Music.
-   * By default (`waitForLogin: false`), brings the browser window to the foreground, leaves it open
-   * for the user to sign in, and returns immediately instead of blocking the chat turn.
-   * Persists cookies and session state in `this.profileDir` for subsequent generations.
-   * @param {{ waitForLogin?: boolean, timeoutMs?: number }} [options]
+   * Connect to Google Flow Music for authentication.
+   * - `mode: "default_chrome"` (default): Connects directly to your already-running default
+   *   Google Chrome via Chrome DevTools Protocol (`connectOverCDP('chrome')`), reusing the
+   *   Google account you are already logged into (Chrome prompts "Allow remote debugging?" once).
+   * - `mode: "isolated"`: Opens a dedicated persistent Chrome window and leaves it open for
+   *   one-time Google sign-in.
+   * @param {{ mode?: 'default_chrome'|'isolated'|'auto', waitForLogin?: boolean, timeoutMs?: number }} [options]
    */
   async openLoginSession(options = {}) {
+    const mode = (options.mode || 'default_chrome').toLowerCase();
     const waitForLogin = options.waitForLogin ?? false;
     const timeoutMs = options.timeoutMs ?? 180_000;
 
     return this._withLock(async () => {
-      // Reuse existing open login window if the user hasn't closed it yet
+      // 1. Default Chrome CDP path: reuse the user's already logged-in default Chrome
+      if (mode === 'default_chrome' || mode === 'cdp' || mode === 'auto') {
+        try {
+          const session = await this._acquireSession({
+            headless: false,
+            preferMode: 'cdp',
+            cdpTimeoutMs: 60_000,
+            activateChrome: true,
+          });
+          const { page } = session;
+          if (!/flowmusic\.app/i.test(page.url())) {
+            await page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+          }
+          await this._bringToFront(page, 'chrome');
+          await page.waitForTimeout(2_500);
+          const inspection = await this._inspectPageState(page);
+          return {
+            authenticated: inspection.state === 'ready',
+            connectionMode: 'cdp',
+            state: inspection.state === 'ready' ? 'ready' : 'login_window_open',
+            windowOpen: true,
+            browserChannel: 'chrome',
+            cdpEndpoint: this.cdpEndpoint,
+            url: inspection.url,
+            message:
+              inspection.state === 'ready'
+                ? 'Connected to your default Google Chrome session! Google Flow Music is signed in and ready.'
+                : 'Connected to your default Google Chrome and opened Google Flow Music. Finish clicking Sign in / Accept in that tab, then reply to continue.',
+          };
+        } catch (err) {
+          if (err instanceof FlowMusicError && err.code === 'REMOTE_DEBUGGING_REQUIRED') {
+            await this._bringToFront(null, 'chrome');
+            return {
+              authenticated: false,
+              connectionMode: 'cdp',
+              state: 'remote_debugging_required',
+              windowOpen: false,
+              cdpEndpoint: this.cdpEndpoint,
+              setupUrl: 'chrome://inspect/#remote-debugging',
+              message:
+                'To reuse your already-logged-in default Google Chrome (without signing in again): open chrome://inspect/#remote-debugging in Google Chrome, check "Allow remote debugging for this browser instance", then retry and click "Allow" in Chrome\'s popup. Alternatively, call open_flowmusic_login with mode="isolated" to sign into a separate persistent profile.',
+              details: err.details,
+            };
+          }
+          throw err;
+        }
+      }
+
+      // 2. Isolated persistent profile path
       let context = this._loginContext;
       let page = null;
       if (context) {
@@ -826,6 +1008,7 @@ export class FlowMusicClient {
         if (initialInspection.state === 'ready') {
           return {
             authenticated: true,
+            connectionMode: 'isolated',
             state: 'ready',
             windowOpen: false,
             browserChannel: this._resolvedChannel,
@@ -840,13 +1023,14 @@ export class FlowMusicClient {
           keepOpen = true;
           return {
             authenticated: false,
+            connectionMode: 'isolated',
             state: 'login_window_open',
             windowOpen: true,
             browserChannel: this._resolvedChannel,
             url: initialInspection.url,
             profileDir: this.profileDir,
             message:
-              'Opened Google Flow Music in a visible browser window and left it open. Complete Google sign-in in that window, then reply when done to continue.',
+              'Opened Google Flow Music in a dedicated persistent browser window and left it open. Complete Google sign-in in that window, then reply when done to continue.',
           };
         }
 
@@ -855,6 +1039,7 @@ export class FlowMusicClient {
           if (page.isClosed()) {
             return {
               authenticated: false,
+              connectionMode: 'isolated',
               state: 'window_closed',
               windowOpen: false,
               browserChannel: this._resolvedChannel,
@@ -867,6 +1052,7 @@ export class FlowMusicClient {
           if (inspection.state === 'ready') {
             return {
               authenticated: true,
+              connectionMode: 'isolated',
               state: 'ready',
               windowOpen: false,
               browserChannel: this._resolvedChannel,
@@ -878,11 +1064,11 @@ export class FlowMusicClient {
           await page.waitForTimeout(2_000);
         }
 
-        // Leave the window open on timeout so the user is not interrupted mid-login
         this._loginContext = context;
         keepOpen = true;
         return {
           authenticated: false,
+          connectionMode: 'isolated',
           state: 'login_window_open',
           windowOpen: true,
           browserChannel: this._resolvedChannel,
@@ -936,12 +1122,19 @@ export class FlowMusicClient {
 
     return this._withLock(async () => {
       const startedAt = Date.now();
-      const context = await this._launchContext(headless);
-      let page = null;
+      const session = await this._acquireSession({
+        headless,
+        preferMode: this.connectionMode,
+        cdpTimeoutMs: 60_000,
+      });
+      const { page } = session;
 
       try {
-        page = context.pages()[0] || (await context.newPage());
-        logStderr('info', 'Navigating to Google Flow Music', { url: this.url, assetType });
+        logStderr('info', 'Navigating to Google Flow Music', {
+          url: this.url,
+          assetType,
+          connectionMode: session.mode,
+        });
         await page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 
         // Wait briefly for SPA hydration and check auth/composer state
@@ -1147,6 +1340,7 @@ export class FlowMusicClient {
           mimeType: captured.formatInfo.mimeType,
           sizeBytes: captured.buffer.length,
           captureMethod,
+          connectionMode: session.mode,
           assetType,
           instrumentalToggleActivated,
           elapsedMs,
@@ -1164,7 +1358,7 @@ export class FlowMusicClient {
           { debugScreenshot: screenshot }
         );
       } finally {
-        await this._closeContext(context);
+        await session.release({ closeCreatedPage: true });
       }
     });
   }

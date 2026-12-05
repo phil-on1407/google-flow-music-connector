@@ -95,13 +95,18 @@ Add an entry to `.agents/plugins.json` inside your game repository:
 }
 ```
 
-### 3. One-Time Google Flow Music Sign-In
+### 3. Connect Your Google Flow Music Session
 
-Google Flow Music requires an authenticated Google session. Because the MCP server uses a persistent Chromium profile (`${PLUGIN_DATA}/browser-profile`), you only need to sign in once:
+Choose either **Option A (Recommended — reuse your already logged-in default Google Chrome)** or **Option B (Isolated persistent profile)**:
 
-1. Ask Antigravity: *"Sign me into Google Flow Music"* (triggers `open_flowmusic_login`).
-2. Complete Google sign-in in the Chromium window that opens.
-3. Once the Flow Music prompt composer appears, the session is saved automatically and future track generations reuse it.
+**Option A — Connect to Your Default Google Chrome (No Re-Login)**
+1. In your regular Google Chrome (Chrome 144+), open `chrome://inspect/#remote-debugging`.
+2. Check **"Allow remote debugging for this browser instance"**.
+3. Ask Antigravity: *"Connect to my Google Flow Music"* (triggers `open_flowmusic_login`).
+4. Click **Allow** on Chrome's native permission dialog — the MCP server reuses your existing Google login directly and never closes your Chrome browser.
+
+**Option B — Isolated Persistent Profile**
+If you prefer not to enable remote debugging on your daily Chrome, ask Antigravity to run `open_flowmusic_login` with `mode: "isolated"`. Sign into Google once in the dedicated window; cookies persist in `${PLUGIN_DATA}/browser-profile`.
 
 ---
 
