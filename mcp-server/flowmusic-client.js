@@ -613,14 +613,17 @@ export class FlowMusicClient {
 
     const signInButton = page
       .locator('button, a')
-      .filter({ hasText: /sign in|log in|continue with google|get started/i })
+      .filter({ hasText: /sign in|log in|continue with google|get started|create a song/i })
       .first();
     const hasSignInCta = await signInButton.isVisible().catch(() => false);
-    if (hasSignInCta) {
+    const hasGoogleAccountNotice = /free to start with a google account|sign in with google/i.test(
+      bodyText
+    );
+    if (hasSignInCta || hasGoogleAccountNotice) {
       return {
         state: 'auth_required',
         url: currentUrl,
-        reason: 'Sign-in gate detected on Flow Music.',
+        reason: 'Sign-in gate detected on Flow Music ("Create a song" / Google Account required).',
       };
     }
 
