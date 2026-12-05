@@ -122,7 +122,7 @@ export function parseBoolean(value, fallback) {
 
 /**
  * Detect audio container format from binary magic bytes with MIME/filename fallback.
- * Returns null if the buffer looks like HTML/JSON/text rather than valid audio.
+ * Strictly rejects HTML/JSON payloads and video-only WebM/MP4 containers (e.g., silent VP9 cover animations).
  * @param {Buffer} buffer
  * @param {string} [mimeHint]
  * @param {string} [filenameHint]
@@ -130,6 +130,18 @@ export function parseBoolean(value, fallback) {
  */
 export function detectAudioFormat(buffer, mimeHint = '', filenameHint = '') {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12) {
+    return null;
+  }
+
+  const lowerMime = (mimeHint || '').toLowerCase();
+  // Immediately reject explicit non-audio media types (such as silent video/webm cover loops)
+  if (
+    lowerMime.startsWith('video/') ||
+    lowerMime.startsWith('image/') ||
+    lowerMime.startsWith('text/') ||
+    lowerMime.includes('json') ||
+    lowerMime.includes('javascript')
+  ) {
     return null;
   }
 
@@ -172,18 +184,28 @@ export function detectAudioFormat(buffer, mimeHint = '', filenameHint = '') {
     return { format: 'flac', ext: '.flac', mimeType: 'audio/flac' };
   }
 
-  // MP4 / M4A / AAC container (ftyp box at bytes 4..8)
+  // MP4 / M4A / AAC container (ftyp box at bytes 4..8) — verify it is NOT a video-only MP4
   if (buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const headerScan = buffer.subarray(0, Math.min(buffer.length, 32768)).toString('latin1');
+    const hasVideoTrack = /\b(vide|avc1|hvc1|hev1|vp09|av01)\b/.test(headerScan) || headerScan.includes('vide');
+    const hasAudioTrack = headerScan.includes('soun') || headerScan.includes('mp4a') || headerScan.includes('Opus');
+    if (hasVideoTrack && !hasAudioTrack) {
+      return null;
+    }
     return { format: 'm4a', ext: '.m4a', mimeType: 'audio/mp4' };
   }
 
-  // WebM / Matroska EBML header
+  // WebM / Matroska EBML header — REQUIRE an actual audio codec (reject silent VP8/VP9/AV1 video loops)
   if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) {
+    const headerScan = buffer.subarray(0, Math.min(buffer.length, 16384)).toString('latin1');
+    const hasAudioCodec = /A_(OPUS|VORBIS|AAC|MPEG|FLAC|PCM)/.test(headerScan);
+    if (!hasAudioCodec) {
+      return null;
+    }
     return { format: 'webm', ext: '.webm', mimeType: 'audio/webm' };
   }
 
   // Fallback to explicit audio MIME type or filename extension if binary didn't match above
-  const lowerMime = (mimeHint || '').toLowerCase();
   if (lowerMime.startsWith('audio/')) {
     if (lowerMime.includes('mpeg') || lowerMime.includes('mp3')) {
       return { format: 'mp3', ext: '.mp3', mimeType: 'audio/mpeg' };
@@ -212,7 +234,6 @@ export function detectAudioFormat(buffer, mimeHint = '', filenameHint = '') {
     '.ogg': { format: 'ogg', ext: '.ogg', mimeType: 'audio/ogg' },
     '.m4a': { format: 'm4a', ext: '.m4a', mimeType: 'audio/mp4' },
     '.flac': { format: 'flac', ext: '.flac', mimeType: 'audio/flac' },
-    '.webm': { format: 'webm', ext: '.webm', mimeType: 'audio/webm' },
   };
   return extMap[ext] || null;
 }
@@ -710,7 +731,8 @@ export class FlowMusicClient {
   }
 
   /**
-   * Snapshot existing audio URLs on the page prior to generation so we only capture new output.
+   * Snapshot existing `<audio>` URLs on the page prior to generation so we only capture new output.
+   * Deliberately excludes `<video>` elements so silent cover/loading animations are never captured.
    * @param {import('playwright').Page} page
    * @returns {Promise<Set<string>>}
    */
@@ -718,7 +740,7 @@ export class FlowMusicClient {
     const urls = await page
       .evaluate(() => {
         const found = [];
-        document.querySelectorAll('audio, audio source, video, video source').forEach((el) => {
+        document.querySelectorAll('audio, audio source').forEach((el) => {
           const src = el.getAttribute('src') || el.currentSrc;
           if (src) found.push(src);
         });
@@ -813,9 +835,7 @@ export class FlowMusicClient {
     const candidateSrc = await page
       .evaluate((knownUrls) => {
         const known = new Set(knownUrls);
-        const elements = Array.from(
-          document.querySelectorAll('audio, audio source, video, video source')
-        );
+        const elements = Array.from(document.querySelectorAll('audio, audio source'));
         for (let i = elements.length - 1; i >= 0; i--) {
           const el = elements[i];
           const src = el.getAttribute('src') || el.currentSrc;
@@ -1180,9 +1200,10 @@ export class FlowMusicClient {
           .count()
           .catch(() => 0);
 
-        // Track audio network responses arriving AFTER submission
+        // Track real audio network responses arriving AFTER submission
         /** @type {Array<{ buffer: Buffer, mimeType: string, url: string, filename: string, formatInfo: { format: string, ext: string, mimeType: string } }>} */
         const capturedNetworkAudio = [];
+        const fetchedFullUrls = new Set();
         let submissionStarted = false;
 
         const responseHandler = async (response) => {
@@ -1196,14 +1217,41 @@ export class FlowMusicClient {
             const headers = response.headers();
             const contentType = (headers['content-type'] || '').toLowerCase();
             const disposition = headers['content-disposition'] || '';
+
+            // Strictly ignore video, image, text, and web asset responses (e.g., silent VP9 cover loops)
+            if (
+              contentType.startsWith('video/') ||
+              contentType.startsWith('image/') ||
+              contentType.startsWith('text/') ||
+              contentType.startsWith('font/') ||
+              contentType.includes('json') ||
+              contentType.includes('javascript')
+            ) {
+              return;
+            }
+
             const isAudioHeader =
               contentType.startsWith('audio/') ||
-              /\.(mp3|wav|ogg|m4a|flac|webm)(\?|$)/i.test(url) ||
-              /filename=.*\.(mp3|wav|ogg|m4a|flac|webm)/i.test(disposition);
+              /\.(mp3|wav|ogg|m4a|flac|aac)(\?|$)/i.test(url) ||
+              /filename=.*\.(mp3|wav|ogg|m4a|flac|aac)/i.test(disposition);
 
             if (!isAudioHeader) return;
 
-            const body = await response.body();
+            let body = null;
+            // If browser requested a 206 Partial Content Range slice, fetch the complete file cleanly
+            if (status === 206 || headers['content-range']) {
+              if (fetchedFullUrls.has(url)) return;
+              fetchedFullUrls.add(url);
+              const fullRes = await page.request.get(url).catch(() => null);
+              if (fullRes && fullRes.ok()) {
+                body = await fullRes.body();
+              } else {
+                body = await response.body();
+              }
+            } else {
+              body = await response.body();
+            }
+
             if (!body || body.length < minBytes) return;
 
             const filenameMatch = disposition.match(/filename="?([^";]+)"?/i);
@@ -1215,6 +1263,7 @@ export class FlowMusicClient {
               url: url.slice(0, 120),
               bytes: body.length,
               format: formatInfo.format,
+              status,
             });
 
             capturedNetworkAudio.push({
